@@ -10,7 +10,8 @@
   <depend>rclpy</depend>
   <depend>nav2_msgs</depend>
   <depend>action_msgs</depend>
-  
+  <depend>nav_msgs</depend>
+
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>icir_navigation</exec_depend>
   <exec_depend>icir_phri_panda_husky</exec_depend>

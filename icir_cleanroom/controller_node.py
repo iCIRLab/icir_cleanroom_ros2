@@ -7,6 +7,8 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from rclpy.action import ActionClient
 from nav2_msgs.action import NavigateToPose
 from action_msgs.msg import GoalStatus
+from nav_msgs.msg import OccupancyGrid
+from rclpy.qos import DurabilityPolicy, QoSProfile
 
 MAP_FRAME = 'map'                       # 지도 기준점
 BASE_FRAME = 'ns1_rviz_base_footprint'  # 로봇 바닥 중심
@@ -24,8 +26,23 @@ class ControllerNode(Node):
         self.nav_client = ActionClient(self, NavigateToPose, 'navigate_to_pose')  # action client 생성 (/ns1/navigate_to_pose)
         self.goal_sent = False
 
+        # Map
+        self.map_msg = None # Map
+        map_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)  # 늦게 구독해도 마지막 지도를 받음
+        self.create_subscription(OccupancyGrid, 'map', self.on_map, map_qos)    # (/ns1/map)
+
         self.create_timer(1.0, self.print_pose)  # 1초마다 pose 출력
         self.get_logger().info('controller started')
+
+    def on_map(self, msg):
+        """지도 메시지를 받으면 저장한다."""
+        self.map_msg = msg
+        info = msg.info
+        self.get_logger().info(
+            f'map received: {info.width}x{info.height} cells, '
+            f'resolution={info.resolution:.2f} m, '
+            f'origin=({info.origin.position.x:.2f}, {info.origin.position.y:.2f})'
+        )
 
     def send_goal(self, x, y, yaw):
         """Navigation2에 목표 위치를 전송한다. """
