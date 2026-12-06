@@ -1,3 +1,0 @@
-# Python-MIP bundles the CBC runtime through cbcbox on supported platforms.
-mip>=1.17,<2
-mujoco>=3.2

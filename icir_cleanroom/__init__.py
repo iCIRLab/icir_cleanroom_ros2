@@ -1,1 +1,0 @@
-"""ICIR cleanroom simulation package."""

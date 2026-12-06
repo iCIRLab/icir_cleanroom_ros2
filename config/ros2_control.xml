@@ -1,0 +1,30 @@
+<!-- MuJoCo 노드(ros2_control_node)에게 줄 설명서.
+     @...@ 빈칸은 robot.py가 실행할 때 채운다.
+     관절과 라이다 값은 MuJoCo 로봇 파일 husky_panda_gas.xml에서 읽어 온다 (값을 여기에 다시 적지 않는다). -->
+<robot>
+  <ros2_control name="MujocoSystem" type="system">
+    <hardware>
+      <plugin>mujoco_ros2_control/MujocoSystemInterface</plugin>
+      <param name="mujoco_model">@SCENE_PATH@</param>          <!-- 열 파일의 전체 경로 -->
+      <param name="headless">@HEADLESS@</param>               <!-- 창을 띄울지 -->
+      <param name="lidar_publish_rate">10.0</param>           <!-- 라이다 값을 1초에 10번 보냄 -->
+      <param name="initial_keyframe">home</param>             <!-- 씬의 home 자세로 시작 -->
+      <param name="lidar_raycast_on_publish">true</param>
+    </hardware>
+
+    <!-- 관절: husky_panda_gas.xml의 <actuator>에서 읽어 옴 (<velocity> 모터 = 속도, <motor> = 힘) -->
+  @JOINTS@
+
+    <!-- 라이다: 레이 개수와 간격은 husky_panda_gas.xml의 <replicate>에서 읽어 옴 -->
+    <sensor name="lidar">
+      <param name="frame_name">ns1_lidar_link</param>
+      <param name="angle_increment">@LIDAR_INCREMENT@</param>  <!-- 레이 사이 각도 [rad] -->
+      <param name="min_angle">@LIDAR_MIN_ANGLE@</param>        <!-- 첫 레이 방향 [rad] -->
+      <param name="max_angle">@LIDAR_MAX_ANGLE@</param>        <!-- 마지막 레이 방향 [rad] -->
+      <param name="range_min">0.05</param>
+      <param name="range_max">20.0</param>
+      <param name="laserscan_topic">/ns1/scan</param>
+    </sensor>
+  </ros2_control>
+
+</robot>
