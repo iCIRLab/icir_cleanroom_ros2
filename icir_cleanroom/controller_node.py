@@ -21,6 +21,7 @@ from icir_navigation.lifecycle import IS_ACTIVE_SERVICE
 from icir_cleanroom.grid import reachable_mask
 from icir_cleanroom.gmrf import GasMap
 from icir_cleanroom.lrs import patrol_points, visit_order
+from icir_cleanroom.hrs import METHODS, SELECTORS
 
 MAP_FRAME = 'map'                       # 지도 기준점
 BASE_FRAME = 'ns1_rviz_base_footprint'  # 로봇 바닥 중심
@@ -28,6 +29,7 @@ GMRF_RESOLUTION = 0.5                   # GMRF 칸 크기 [m]
 LRS_CLUSTER_COUNT = 12                  # 순찰 클러스터 개수
 DWELL_SECONDS = 2.0                     # 순찰 지점에서 머무르며 측정하는 시간
 HAZARD_THRESHOLD = 0.15                 # 이 농도 이상이면 위험
+HRS_METHOD = 'M3'                       # HRS 전략 조합
 
 class ControllerNode(Node):
     def __init__(self):
@@ -71,6 +73,13 @@ class ControllerNode(Node):
         self.lap_max = 0.0              # 이번 바퀴에서 잰 가장 높은 농도
         self.patrol_point_pub = self.create_publisher(Marker, 'patrol_points', map_qos) # /ns1/patrol_points
         self.clusters_pub = self.create_publisher(Marker, 'patrol_clusters', map_qos) # /ns1/patrol_clusters
+
+        # HRS
+        self.phase = 'LRS'          # 지금 하는 일: 'LRS' 순찰, 'HRS' 탐색, 'DONE' 끝
+        self.gmrf_cells = None      # 갈 수 있는 GMRF 칸 가운데 좌표 (HRS 후보)
+        self.hrs_visited = set()    # HRS에서 목표로 골랐던 칸
+        self.hrs_step = 0           # HRS에서 지금까지 보낸 목표 개수
+
         self.create_timer(1.0, self.on_timer)  # 1초마다 pose 출력
         self.get_logger().info('controller started')
 
@@ -99,7 +108,7 @@ class ControllerNode(Node):
         self.patrol_point, cells, labels = patrol_points(
             self.reachable, self.map_msg.info, self.gas_map.info, LRS_CLUSTER_COUNT)
         self.get_logger().info(f'patrol points: {len(self.patrol_point)}, cells: {len(cells)}')
-        # self.patrol_queue = visit_order(self.patrol_point, x, y)
+        self.gmrf_cells = cells
         self.start_lap(x, y)
         
         # publish
@@ -259,10 +268,33 @@ class ControllerNode(Node):
             f'LRS lap {self.lap} complete: max={self.lap_max:.3f}, '
             f'threshold={HAZARD_THRESHOLD:.2f}, hazard={hazard}')
         if hazard:
-            self.patrol_queue = None  # (HRS)추가 필요
-            self.get_logger().warn('hazard detected: HRS needed')
+            self.patrol_queue = None
+            self.start_hrs()
         else:
             self.start_lap(x, y)
+
+    def start_hrs(self):
+        """위험이 감지되면 HRS 탐색을 시작한다."""
+        self.phase = 'HRS'
+        self.hrs_visited.clear()
+        self.hrs_step = 0
+        self.get_logger().warn(f'hazard detected: HRS start ({HRS_METHOD})')
+
+    def next_hrs_goal(self):
+        """전략 조합에 따라 다음 칸을 골라 간다. 고를 칸이 없으면 끝낸다."""
+        first, search = METHODS[HRS_METHOD]
+        strategy = first if self.hrs_step == 0 else search  # 첫 목표 / 이후 탐색
+        target = SELECTORS[strategy](self.gas_map, self.gmrf_cells, self.hrs_visited)
+        if target is None:
+            self.phase = 'DONE'
+            self.get_logger().warn('HRS done: no cells left')
+            return
+        self.hrs_visited.add(target)
+        self.hrs_step += 1
+        self.current_goal = target
+        self.get_logger().info(
+            f'HRS step {self.hrs_step} ({strategy}): target=({target[0]:.2f}, {target[1]:.2f})')
+        self.send_goal(target[0], target[1], 0.0)
 
     def robot_pose(self):
         """지도 위 로봇 위치 (x, y, 방향[rad])를 돌려준다. """
@@ -305,6 +337,10 @@ class ControllerNode(Node):
             self.send_goal(goal_x, goal_y, 0.0)
         elif self.patrol_queue == [] and not self.navigating:
             self.finish_lap(x, y)
+
+        # HRS search
+        if self.phase == 'HRS' and not self.navigating:
+            self.next_hrs_goal()
 
         # gas estimate
         if self.gas_map is not None:
