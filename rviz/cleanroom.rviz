@@ -1,0 +1,136 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Tool Properties
+    Name: Tool Properties
+Visualization Manager:
+  Class: ''
+  Global Options:
+    Fixed Frame: map
+    Background Color: 35; 39; 46
+    Frame Rate: 30
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 0.5
+      Plane Cell Count: 30
+    - Class: rviz_default_plugins/RobotModel
+      Name: Husky Panda
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /ns1/robot_description
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/Map
+      Name: Map
+      Enabled: true
+      Topic:
+        Value: /ns1/map
+        Durability Policy: Transient Local
+      Alpha: 0.75
+    - Class: rviz_default_plugins/Map
+      Name: Global Costmap
+      Enabled: false
+      Topic:
+        Value: /ns1/global_costmap/costmap
+        Durability Policy: Transient Local
+      Update Topic:
+        Value: /ns1/global_costmap/costmap_updates
+      Color Scheme: costmap
+      Alpha: 0.3
+      Draw Behind: false
+    - Class: rviz_default_plugins/Map
+      Name: Local Costmap
+      Enabled: true
+      Topic:
+        Value: /ns1/local_costmap/costmap
+        Durability Policy: Transient Local
+      Update Topic:
+        Value: /ns1/local_costmap/costmap_updates
+      Color Scheme: costmap
+      Alpha: 0.7
+      Draw Behind: false
+    - Class: rviz_default_plugins/Map
+      Name: Reachable Map
+      Enabled: false
+      Topic:
+        Value: /ns1/reachable_map
+        Durability Policy: Transient Local
+      Color Scheme: costmap
+      Alpha: 0.5
+      Draw Behind: false
+    - Class: rviz_default_plugins/Map
+      Name: Gas Ground Truth
+      Enabled: true
+      Topic:
+        Value: /ns1/gas_ground_truth
+        Durability Policy: Transient Local
+      Color Scheme: costmap
+      Alpha: 0.5
+      Draw Behind: false
+    - Class: rviz_default_plugins/Map
+      Name: Gas Estimate
+      Enabled: true
+      Topic:
+        Value: /ns1/gas_estimate
+        Durability Policy: Transient Local
+      Color Scheme: costmap
+      Alpha: 0.8
+      Draw Behind: false
+    - Class: rviz_default_plugins/Marker
+      Name: Patrol Clusters
+      Enabled: true
+      Topic:
+        Value: /ns1/patrol_clusters
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/Marker
+      Name: Patrol Points
+      Enabled: true
+      Topic:
+        Value: /ns1/patrol_points
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/Polygon
+      Name: Footprint
+      Enabled: true
+      Topic: {Value: /ns1/local_costmap/published_footprint}
+      Color: 255; 70; 70
+    - Class: rviz_default_plugins/Path
+      Name: Local Plan
+      Enabled: true
+      Topic: {Value: /ns1/local_plan}
+      Color: 255; 200; 0
+    - Class: rviz_default_plugins/LaserScan
+      Name: Lidar
+      Enabled: true
+      Topic:
+        Value: /ns1/scan
+        Reliability Policy: Best Effort
+      Size (m): 0.04
+      Style: Points
+    - Class: rviz_default_plugins/Path
+      Name: Global Plan
+      Enabled: true
+      Topic: {Value: /ns1/plan}
+      Color: 80; 210; 150
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: false
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/SetInitialPose
+      Topic: /ns1/initialpose
+    - Class: rviz_default_plugins/SetGoal
+      Topic: /ns1/goal_pose
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Name: Top view
+      Scale: 40
+      X: 0
+      Y: 0
+Window Geometry:
+  Width: 1100
+  Height: 800

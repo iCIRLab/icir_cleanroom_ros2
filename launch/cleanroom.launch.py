@@ -26,7 +26,7 @@ def setup(context):
                 map=map_file(),
                 params_file=nav2_params_file(),
                 slam='false',
-                rviz='true',
+                rviz='false',   # 클린룸 전용 RViz를 아래에서 띄움
                 initial_pose=INITIAL_POSE,
             ).items()),
         Node(
@@ -43,6 +43,14 @@ def setup(context):
             namespace=NAMESPACE,
             output='screen',
             parameters=[{'use_sim_time': True, **GAS_SOURCE}],
+        ),
+        Node(
+            package='rviz2',
+            executable='rviz2',
+            namespace=NAMESPACE,
+            output='screen',
+            arguments=['-d', str(Path(get_package_share_directory('icir_cleanroom')) / 'rviz/cleanroom.rviz')],
+            parameters=[{'use_sim_time': True}],
         ),
     ]
 
