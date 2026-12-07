@@ -9,8 +9,11 @@ from rclpy.time import Time
 from std_msgs.msg import Float64
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from icir_cleanroom.controller_node import BASE_FRAME, MAP_FRAME
-from icir_cleanroom.gas import concentration
+from icir_cleanroom.controller_node import BASE_FRAME, GMRF_RESOLUTION, LRS_CLUSTER_COUNT, MAP_FRAME
+from icir_cleanroom.gas import concentration, random_source, source_bounds
+from icir_cleanroom.gmrf import GasMap
+from icir_cleanroom.grid import reachable_mask
+from icir_cleanroom.lrs import patrol_points
 
 SENSOR_PERIOD = 0.5  # 초
 
@@ -18,11 +21,15 @@ class GasEnvironmentNode(Node):
     def __init__(self):
         super().__init__('gas_environment_node')
         
-        # Gas Source
-        self.source = tuple(
+        # Gas Source: source_seed가 0 이상이면 지도를 받은 뒤 시드로 뽑고, 아니면 고정값(source_x 등)을 씀
+        self.source_seed = self.declare_parameter('source_seed', -1).value
+        self.fixed_source = tuple(
             self.declare_parameter(name, Parameter.Type.DOUBLE).value
             for name in ('source_x', 'source_y', 'source_strength', 'source_sigma')
         )
+        self.clearance = self.declare_parameter('clearance', Parameter.Type.DOUBLE).value     # 갈 수 있는 칸 계산용
+        self.robot_start = self.declare_parameter('robot_start', Parameter.Type.DOUBLE_ARRAY).value  # 로봇 시작 위치 [x, y]
+        self.source = None          # (x, y, 세기, 퍼짐). 처음 지도를 받을 때 정함
 
         # TF2
         self.tf_buffer = Buffer()
@@ -37,14 +44,31 @@ class GasEnvironmentNode(Node):
 
         # 가스소스 발생 위치
         self.source_pub = self.create_publisher(PointStamped, 'gas_source', map_qos) # /ns1/gas_source
+
+    def pick_source(self, map_msg):
+        """시드로 가스소스를 뽑는다. 컨트롤러와 같은 방법으로 갈 수 있는 칸과 순찰 지점을 계산해서 쓴다."""
+        reachable = reachable_mask(map_msg, self.clearance, *self.robot_start)
+        gas_info = GasMap(map_msg.info, GMRF_RESOLUTION).info
+        patrol, _, _ = patrol_points(reachable, map_msg.info, gas_info, LRS_CLUSTER_COUNT)
+        bounds = source_bounds(map_msg.info, reachable, GMRF_RESOLUTION)
+        return random_source(self.source_seed, bounds, GMRF_RESOLUTION, patrol)
+
+    def publish_source(self):
+        """가스소스 위치를 한 번 publish (늦게 구독해도 받음)"""
         source = PointStamped()
         source.header.frame_id = MAP_FRAME
         source.header.stamp = self.get_clock().now().to_msg()
         source.point.x, source.point.y = self.source[0], self.source[1]
         self.source_pub.publish(source)
+        self.get_logger().info(
+            f'gas source: ({self.source[0]:.2f}, {self.source[1]:.2f}), strength={self.source[2]:.2f}, '
+            f'sigma={self.source[3]:.2f} (seed={self.source_seed})')
 
     def on_map(self, map_msg):
-        """지도를 받으면, 지도 칸마다 정답 가스 농도를 계산해서 한번 Publish"""
+        """지도를 받으면, 가스소스를 정하고(처음 한 번), 지도 칸마다 정답 가스 농도를 계산해서 한번 Publish"""
+        if self.source is None:
+            self.source = self.fixed_source if self.source_seed < 0 else self.pick_source(map_msg)
+            self.publish_source()
         info = map_msg.info
         xs = info.origin.position.x + (np.arange(info.width) + 0.5) * info.resolution
         ys = info.origin.position.y + (np.arange(info.height) + 0.5) * info.resolution
@@ -59,6 +83,8 @@ class GasEnvironmentNode(Node):
 
     def on_timer(self):
         """로봇 위치의 가스 농도를 계산해서 Publish"""
+        if self.source is None:     # 아직 가스소스를 정하지 않음 (지도를 기다리는 중)
+            return
         try:
             t = self.tf_buffer.lookup_transform(MAP_FRAME, BASE_FRAME, Time())
         except TransformException:
