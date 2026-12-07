@@ -27,6 +27,7 @@ BASE_FRAME = 'ns1_rviz_base_footprint'  # 로봇 바닥 중심
 GMRF_RESOLUTION = 0.5                   # GMRF 칸 크기 [m]
 LRS_CLUSTER_COUNT = 12                  # 순찰 클러스터 개수
 DWELL_SECONDS = 2.0                     # 순찰 지점에서 머무르며 측정하는 시간
+HAZARD_THRESHOLD = 0.15                 # 이 농도 이상이면 위험
 
 class ControllerNode(Node):
     def __init__(self):
@@ -65,6 +66,9 @@ class ControllerNode(Node):
         self.current_goal = None        # 지금 가고 있는 순찰 지점 (x, y)
         self.measured_points = set()    # 측정을 끝낸 순찰 지점
         self.failed_points = set()      # 가지 못한 순찰 지점
+        self.hazard_points = set()      # 위험 농도가 측정된 순찰 지점
+        self.lap = 0                    # 순찰 몇 바퀴째인지 기록
+        self.lap_max = 0.0              # 이번 바퀴에서 잰 가장 높은 농도
         self.patrol_point_pub = self.create_publisher(Marker, 'patrol_points', map_qos) # /ns1/patrol_points
         self.clusters_pub = self.create_publisher(Marker, 'patrol_clusters', map_qos) # /ns1/patrol_clusters
         self.create_timer(1.0, self.on_timer)  # 1초마다 pose 출력
@@ -95,7 +99,9 @@ class ControllerNode(Node):
         self.patrol_point, cells, labels = patrol_points(
             self.reachable, self.map_msg.info, self.gas_map.info, LRS_CLUSTER_COUNT)
         self.get_logger().info(f'patrol points: {len(self.patrol_point)}, cells: {len(cells)}')
-        self.patrol_queue = visit_order(self.patrol_point, x, y)
+        # self.patrol_queue = visit_order(self.patrol_point, x, y)
+        self.start_lap(x, y)
+        
         # publish
         self.publish_reachable()
         self.publish_patrol()
@@ -124,7 +130,9 @@ class ControllerNode(Node):
         self.patrol_point_pub.publish(msg)
 
     def patrol_color(self, point):
-        """순찰 지점 상태에 따른 색: 측정 끝 = 초록, 실패 = 빨강, 아직 = 회색"""
+        """순찰 지점 상태에 따른 색: 위험 = 주황, 측정 끝 = 초록, 실패 = 빨강, 아직 = 회색"""
+        if point in self.hazard_points:
+            return ColorRGBA(r=1.0, g=0.5, b=0.0, a=1.0)
         if point in self.measured_points:
             return ColorRGBA(r=0.0, g=1.0, b=0.0, a=1.0)
         if point in self.failed_points:
@@ -223,10 +231,38 @@ class ControllerNode(Node):
             mean = sum(self.dwell_samples) / len(self.dwell_samples)
             self.gas_map.observe(pose[0], pose[1], mean)
             self.get_logger().info(f'measured: {mean:.3f} ({len(self.dwell_samples)} samples)')
+            self.lap_max = max(self.lap_max, mean)
+            if mean >= HAZARD_THRESHOLD:
+                self.hazard_points.add(self.current_goal)
+                self.get_logger().warn(f'hazard: {mean:.3f} >= {HAZARD_THRESHOLD:.2f}')
+
         self.measured_points.add(self.current_goal)
         self.publish_patrol()
         self.dwell_samples = None
         self.navigating = False
+
+    def start_lap(self, x, y):
+        """순찰 한 바퀴 시작, (x,y): 로봇 현재 위치"""
+        self.lap += 1
+        self.lap_max = 0.0
+        self.measured_points.clear()
+        self.failed_points.clear()
+        self.hazard_points.clear()
+        self.patrol_queue = visit_order(self.patrol_point, x, y)
+        self.publish_patrol()
+        self.get_logger().info(f'LRS lap {self.lap} start')
+
+    def finish_lap(self, x, y):
+        """한 바퀴가 끝난 후, 위험감지 면 (HRS), 없으면 반복 순찰"""
+        hazard = bool(self.hazard_points)
+        self.get_logger().info(
+            f'LRS lap {self.lap} complete: max={self.lap_max:.3f}, '
+            f'threshold={HAZARD_THRESHOLD:.2f}, hazard={hazard}')
+        if hazard:
+            self.patrol_queue = None  # (HRS)추가 필요
+            self.get_logger().warn('hazard detected: HRS needed')
+        else:
+            self.start_lap(x, y)
 
     def robot_pose(self):
         """지도 위 로봇 위치 (x, y, 방향[rad])를 돌려준다. """
@@ -268,8 +304,7 @@ class ControllerNode(Node):
             self.get_logger().info(f'patrol {done}/{len(self.patrol_point)}')
             self.send_goal(goal_x, goal_y, 0.0)
         elif self.patrol_queue == [] and not self.navigating:
-            self.get_logger().info('LRS patrol complete')
-            self.patrol_queue = None
+            self.finish_lap(x, y)
 
         # gas estimate
         if self.gas_map is not None:
