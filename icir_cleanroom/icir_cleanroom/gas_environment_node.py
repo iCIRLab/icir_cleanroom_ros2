@@ -1,5 +1,6 @@
 import numpy as np
 import rclpy
+from geometry_msgs.msg import PointStamped
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node
 from rclpy.parameter import Parameter
@@ -33,6 +34,14 @@ class GasEnvironmentNode(Node):
         self.create_subscription(OccupancyGrid, 'map', self.on_map, map_qos)
         self.truth_pub = self.create_publisher(OccupancyGrid, 'gas_ground_truth', map_qos)
         self.create_timer(SENSOR_PERIOD, self.on_timer)
+
+        # 가스소스 발생 위치
+        self.source_pub = self.create_publisher(PointStamped, 'gas_source', map_qos) # /ns1/gas_source
+        source = PointStamped()
+        source.header.frame_id = MAP_FRAME
+        source.header.stamp = self.get_clock().now().to_msg()
+        source.point.x, source.point.y = self.source[0], self.source[1]
+        self.source_pub.publish(source)
 
     def on_map(self, map_msg):
         """지도를 받으면, 지도 칸마다 정답 가스 농도를 계산해서 한번 Publish"""
