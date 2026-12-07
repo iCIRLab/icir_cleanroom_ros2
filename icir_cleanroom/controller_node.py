@@ -30,6 +30,8 @@ LRS_CLUSTER_COUNT = 12                  # 순찰 클러스터 개수
 DWELL_SECONDS = 2.0                     # 순찰 지점에서 머무르며 측정하는 시간
 HAZARD_THRESHOLD = 0.15                 # 이 농도 이상이면 위험
 HRS_METHOD = 'M3'                       # HRS 전략 조합
+HRS_PATIENCE = 10                       # 최고값을 이 횟수만큼 연속으로 못 넘으면 HRS 끝
+HRS_MAX_STEPS = 100                     # HRS 목표를 이 횟수만큼 보내면 끝
 
 class ControllerNode(Node):
     def __init__(self):
@@ -79,6 +81,8 @@ class ControllerNode(Node):
         self.gmrf_cells = None      # 갈 수 있는 GMRF 칸 가운데 좌표 (HRS 후보)
         self.hrs_visited = set()    # HRS에서 목표로 골랐던 칸
         self.hrs_step = 0           # HRS에서 지금까지 보낸 목표 개수
+        self.hrs_best = None        # 이번 HRS에서 잰 가장 높은 농도
+        self.hrs_no_gain = 0        # 최고값을 못 넘은 측정이 연속 몇 번인지
 
         self.create_timer(1.0, self.on_timer)  # 1초마다 pose 출력
         self.get_logger().info('controller started')
@@ -244,6 +248,8 @@ class ControllerNode(Node):
             if mean >= HAZARD_THRESHOLD:
                 self.hazard_points.add(self.current_goal)
                 self.get_logger().warn(f'hazard: {mean:.3f} >= {HAZARD_THRESHOLD:.2f}')
+            if self.phase == 'HRS':
+                self.update_hrs_best(mean)
 
         self.measured_points.add(self.current_goal)
         self.publish_patrol()
@@ -278,16 +284,23 @@ class ControllerNode(Node):
         self.phase = 'HRS'
         self.hrs_visited.clear()
         self.hrs_step = 0
+        self.hrs_best = None
+        self.hrs_no_gain = 0
         self.get_logger().warn(f'hazard detected: HRS start ({HRS_METHOD})')
 
     def next_hrs_goal(self):
         """전략 조합에 따라 다음 칸을 골라 간다. 고를 칸이 없으면 끝낸다."""
+        if self.hrs_no_gain >= HRS_PATIENCE:
+            self.finish_hrs(f'no improvement in {HRS_PATIENCE} steps')
+            return
+        if self.hrs_step >= HRS_MAX_STEPS:
+            self.finish_hrs(f'max {HRS_MAX_STEPS} steps')
+            return
         first, search = METHODS[HRS_METHOD]
         strategy = first if self.hrs_step == 0 else search  # 첫 목표 / 이후 탐색
         target = SELECTORS[strategy](self.gas_map, self.gmrf_cells, self.hrs_visited)
         if target is None:
-            self.phase = 'DONE'
-            self.get_logger().warn('HRS done: no cells left')
+            self.finish_hrs('no cells left')
             return
         self.hrs_visited.add(target)
         self.hrs_step += 1
@@ -295,6 +308,20 @@ class ControllerNode(Node):
         self.get_logger().info(
             f'HRS step {self.hrs_step} ({strategy}): target=({target[0]:.2f}, {target[1]:.2f})')
         self.send_goal(target[0], target[1], 0.0)
+
+    def update_hrs_best(self, value):
+        """최고값을 넘으면 최고값을 바꾸고, 못 넘으면 연속 정체 횟수를 1 늘린다."""
+        if self.hrs_best is None or value > self.hrs_best:
+            self.hrs_best = value
+            self.hrs_no_gain = 0
+        else:
+            self.hrs_no_gain += 1
+
+    def finish_hrs(self, reason):
+        """HRS를 끝낸다."""
+        self.phase = 'DONE'
+        best = 'none' if self.hrs_best is None else f'{self.hrs_best:.3f}'  # 측정이 하나도 없으면 none
+        self.get_logger().warn(f'HRS done: {reason} (steps={self.hrs_step}, best={best})')
 
     def robot_pose(self):
         """지도 위 로봇 위치 (x, y, 방향[rad])를 돌려준다. """
