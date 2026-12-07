@@ -51,3 +51,17 @@ def clusters(header, cells, labels, count, cell_size):
     msg.points = [Point(x=x, y=y, z=0.02) for x, y in cells]
     msg.colors = [palette[label] for label in labels]
     return msg
+
+
+def source(header, x, y, size):
+    """발원지 추정 위치를 빨간 원기둥으로 만든다. size: 원기둥 지름 [m] (GMRF 칸 크기)"""
+    msg = Marker()
+    msg.header = header
+    msg.type = Marker.CYLINDER
+    msg.pose.position.x, msg.pose.position.y = x, y
+    msg.pose.position.z = 0.5                       # 높이 1 m 원기둥의 가운데
+    msg.pose.orientation.w = 1.0
+    msg.scale.x = msg.scale.y = size
+    msg.scale.z = 1.0
+    msg.color = ColorRGBA(r=1.0, g=0.0, b=0.0, a=0.8)
+    return msg

@@ -41,6 +41,7 @@ class HrsSearch:
         self.step = 0                                   # 지금까지 고른 목표 개수
         self.best = None                                # 이번 HRS에서 잰 가장 높은 농도
         self.no_gain = 0                                # 최고값을 못 넘은 측정이 연속 몇 번인지
+        self.best_cell = None                           # 최고값을 잰 칸의 가운데 (x, y) = 발원지 추정 위치
 
     def stop_reason(self):
         """끝낼 조건이 됐으면 그 이유, 아니면 None"""
@@ -59,10 +60,12 @@ class HrsSearch:
             self.step += 1
         return target, strategy
 
-    def record(self, value):
-        """측정값으로 최고값을 넘으면 최고값을 바꾸고, 못 넘으면 연속 정체 횟수를 1 늘린다."""
+    def record(self, value, cell):
+        """측정값이 최고값을 넘으면 최고값과 그 칸을 바꾸고, 못 넘으면 연속 정체 횟수를 1 늘린다.
+        cell: 값을 잰 칸의 가운데 (x, y)"""
         if self.best is None or value > self.best:
             self.best = value
+            self.best_cell = cell
             self.no_gain = 0
         else:
             self.no_gain += 1

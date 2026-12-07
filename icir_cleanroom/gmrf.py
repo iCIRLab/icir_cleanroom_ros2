@@ -37,11 +37,13 @@ class GasMap:
         self.measured = np.zeros(width * height)
 
     def observe(self, x, y, value):
-        """(x,y)가 들어 있는 칸에 측정값을 넣는다. 같은 칸이면 새 값으로 바꾼다."""
+        """(x,y)가 들어 있는 칸에 측정값을 넣는다. 같은 칸이면 새 값으로 바꾼다. 넣은 칸의 가운데 (x, y)를 Return."""
         row, col = world_to_cell(self.info, x, y)
         index = row * self.info.width + col             # GMRF 계산을 위해 1차원 배열 index로 변환
         self.trust[index] = 1.0 / MEASUREMENT_VARIANCE  # 분산
         self.measured[index] = value                    # 측정 값
+        return (self.info.origin.position.x + (col + 0.5) * self.info.resolution,   # 값을 넣은 칸의 가운데 (x, y)
+                self.info.origin.position.y + (row + 0.5) * self.info.resolution)
 
     def estimate(self):
         """측정값과 이웃 규칙을 함께 만족하는 지도 전체 농도 (height x width)"""

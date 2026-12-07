@@ -63,11 +63,12 @@ class ControllerNode(Node):
         self.estimate_pub = self.create_publisher(OccupancyGrid, 'gas_estimate', map_qos)  # /ns1/gas_estimate
 
         # 탐색 단계
-        self.phase = 'LRS'          # 지금 하는 일: 'LRS' 순찰, 'HRS' 탐색, 'DONE' 끝
+        self.phase = 'LRS'          # 지금 하는 일: 'LRS' 순찰, 'HRS' 탐색, 'FINAL' 추정 위치로 이동, 'DONE' 끝
         self.patrol = None          # 순찰 상태 (Patrol)
         self.hrs = None             # HRS 상태 (HrsSearch)
         self.patrol_point_pub = self.create_publisher(Marker, 'patrol_points', map_qos)  # /ns1/patrol_points
         self.clusters_pub = self.create_publisher(Marker, 'patrol_clusters', map_qos)    # /ns1/patrol_clusters
+        self.source_pub = self.create_publisher(Marker, 'estimated_source', map_qos)     # /ns1/estimated_source
 
         self.create_timer(1.0, self.on_timer)   # 1초마다 다음 할 일을 정함
         self.get_logger().info('controller started')
@@ -126,7 +127,7 @@ class ControllerNode(Node):
     # ---------- 한 지점 방문 (이동 -> 머무르며 측정) ----------
 
     def visit(self, x, y, on_visited):
-        """(x, y)로 가서 머무르며 잰다. 끝나면 on_visited(도착 여부, 평균 농도 또는 None)를 부른다."""
+        """(x, y)로 가서 머무르며 잰다. 끝나면 on_visited(도착 여부, 평균 농도, 잰 칸)를 부른다. 못 쟀으면 농도와 칸은 None"""
         self.busy = True
         self.current_goal = (x, y)
         self.on_visited = on_visited
@@ -135,7 +136,7 @@ class ControllerNode(Node):
     def on_arrived(self, arrived):
         """이동이 끝나면: 도착했으면 머무르며 측정을 시작하고, 못 갔으면 방문을 끝낸다."""
         if not arrived:
-            self.finish_visit(False, None)
+            self.finish_visit(False, None, None)
             return
         self.dwell_samples = []
         self.dwell_timer = self.create_timer(DWELL_SECONDS, self.on_dwell_done)
@@ -144,19 +145,19 @@ class ControllerNode(Node):
         """머무는 시간이 끝나면, 모은 센서 값의 평균을 GMRF에 넣고 방문을 끝낸다."""
         self.dwell_timer.cancel()
         pose = self.robot_pose()
-        value = None
+        value, cell = None, None
         if pose is not None and self.dwell_samples:
             value = sum(self.dwell_samples) / len(self.dwell_samples)
-            self.gas_map.observe(pose[0], pose[1], value)
+            cell = self.gas_map.observe(pose[0], pose[1], value)
             self.get_logger().info(f'measured: {value:.3f} ({len(self.dwell_samples)} samples)')
         self.dwell_samples = None
-        self.finish_visit(True, value)
+        self.finish_visit(True, value, cell)
 
-    def finish_visit(self, arrived, value):
-        """방문을 끝내고 결과를 넘긴다."""
+    def finish_visit(self, arrived, value, cell):
+        """방문을 끝내고 결과를 넘긴다. cell: 값을 잰 GMRF 칸의 가운데 (x, y) (못 쟀으면 None)"""
         self.busy = False
         on_visited, self.on_visited = self.on_visited, None
-        on_visited(arrived, value)
+        on_visited(arrived, value, cell)
 
     # ---------- LRS 순찰 ----------
 
@@ -175,7 +176,7 @@ class ControllerNode(Node):
         self.get_logger().info(f'patrol {self.patrol.done_count()}/{len(self.patrol.points)}')
         self.visit(point[0], point[1], self.on_patrol_visited)
 
-    def on_patrol_visited(self, arrived, value):
+    def on_patrol_visited(self, arrived, value, cell):
         """순찰 지점 방문 결과를 적고 색을 바꾼다."""
         if not arrived:
             self.patrol.fail(self.current_goal)
@@ -216,16 +217,30 @@ class ControllerNode(Node):
             f'HRS step {self.hrs.step} ({strategy}): target=({target[0]:.2f}, {target[1]:.2f})')
         self.visit(target[0], target[1], self.on_hrs_visited)
 
-    def on_hrs_visited(self, arrived, value):
+    def on_hrs_visited(self, arrived, value, cell):
         """HRS 칸 방문 결과로 최고값과 정체 횟수를 갱신한다. (못 갔거나 못 쟀으면 그대로)"""
         if value is not None:
-            self.hrs.record(value)
+            self.hrs.record(value, cell)
 
     def finish_hrs(self, reason):
-        """HRS를 끝낸다."""
-        self.phase = 'DONE'
+        """HRS를 끝내고, 최고값을 잰 칸(발원지 추정 위치)으로 마지막 이동을 한다."""
         best = 'none' if self.hrs.best is None else f'{self.hrs.best:.3f}'  # 측정이 하나도 없으면 none
         self.get_logger().warn(f'HRS done: {reason} (steps={self.hrs.step}, best={best})')
+        if self.hrs.best_cell is None:      # 측정이 하나도 없으면 갈 곳이 없음
+            self.complete(False)
+            return
+        x, y = self.hrs.best_cell
+        self.phase = 'FINAL'
+        self.source_pub.publish(markers.source(self.header(), x, y, GMRF_RESOLUTION))
+        self.get_logger().info(f'final approach to source estimate ({x:.2f}, {y:.2f})')
+        self.navigator.go(x, y, self.complete)
+
+    def complete(self, arrived):
+        """마지막 이동이 끝나면 (도착했든 못 했든) 전체 탐색을 끝낸다."""
+        self.phase = 'DONE'
+        cell = self.hrs.best_cell
+        estimate = 'none' if cell is None else f'({cell[0]:.2f}, {cell[1]:.2f})'
+        self.get_logger().warn(f'search complete: source estimate={estimate}, arrived={arrived}')
 
     # ---------- RViz ----------
 
