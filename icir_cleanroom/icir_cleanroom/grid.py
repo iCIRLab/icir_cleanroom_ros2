@@ -13,6 +13,11 @@ def world_to_cell(info, x, y):
     row = int((y - info.origin.position.y) // info.resolution)
     return row, col
 
+def cell_center(info, row, col):
+    """(행, 열) 칸의 가운데 지도 좌표 (x, y)를 계산한다."""
+    return (info.origin.position.x + (col + 0.5) * info.resolution,
+            info.origin.position.y + (row + 0.5) * info.resolution)
+
 def reachable_mask(map_msg, clearance, start_x, start_y):
     """갈 수 있는 칸은 True, 아니면 False인 2차원 배열을 돌려준다."""
     info = map_msg.info

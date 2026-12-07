@@ -17,7 +17,7 @@ from icir_cleanroom_msgs.msg import GasMeasurement, SearchResult
 from icir_cleanroom import markers
 from icir_cleanroom.grid import reachable_mask
 from icir_cleanroom.gmrf import GasMap
-from icir_cleanroom.hrs import HrsSearch
+from icir_cleanroom.hrs import METHODS, HrsSearch
 from icir_cleanroom.lrs import Patrol, patrol_points
 from icir_cleanroom.navigator import Navigator
 
@@ -27,7 +27,6 @@ GMRF_RESOLUTION = 0.5                   # GMRF 칸 크기 [m]
 LRS_CLUSTER_COUNT = 12                  # 순찰 클러스터 개수
 DWELL_SECONDS = 2.0                     # 도착한 곳에서 머무르며 측정하는 시간
 HAZARD_THRESHOLD = 0.15                 # 이 농도 이상이면 위험
-HRS_METHOD = 'M3'                       # HRS 전략 조합
 HRS_PATIENCE = 10                       # 최고값을 이 횟수만큼 연속으로 못 넘으면 HRS 끝
 HRS_MAX_STEPS = 100                     # HRS 목표를 이 횟수만큼 보내면 끝
 
@@ -69,6 +68,9 @@ class ControllerNode(Node):
         self.phase = 'LRS'          # 지금 하는 일: 'LRS' 순찰, 'HRS' 탐색, 'FINAL' 추정 위치로 이동, 'DONE' 끝
         self.patrol = None          # 순찰 상태 (Patrol)
         self.hrs = None             # HRS 상태 (HrsSearch)
+        self.hrs_method = self.declare_parameter('hrs_method', 'M3').value  # HRS 전략 조합 (launch에서 받음)
+        if self.hrs_method not in METHODS:
+            raise ValueError(f'hrs_method must be one of {list(METHODS)}: {self.hrs_method}')
         self.patrol_point_pub = self.create_publisher(Marker, 'patrol_points', map_qos)  # /ns1/patrol_points
         self.clusters_pub = self.create_publisher(Marker, 'patrol_clusters', map_qos)    # /ns1/patrol_clusters
         self.source_pub = self.create_publisher(Marker, 'estimated_source', map_qos)     # /ns1/estimated_source
@@ -188,7 +190,7 @@ class ControllerNode(Node):
         """순찰 지점 방문 결과를 적고 색을 바꾼다."""
         if not arrived:
             self.patrol.fail(self.current_goal)
-        elif self.patrol.record(self.current_goal, value):
+        elif self.patrol.record(self.current_goal, value, cell):
             self.get_logger().warn(f'hazard: {value:.3f} >= {HAZARD_THRESHOLD:.2f}')
         self.publish_patrol()
 
@@ -208,8 +210,8 @@ class ControllerNode(Node):
     def start_hrs(self):
         """위험이 감지되면 HRS 탐색을 시작한다."""
         self.phase = 'HRS'
-        self.hrs = HrsSearch(HRS_METHOD, HRS_PATIENCE, HRS_MAX_STEPS)
-        self.get_logger().warn(f'hazard detected: HRS start ({HRS_METHOD})')
+        self.hrs = HrsSearch(self.hrs_method, HRS_PATIENCE, HRS_MAX_STEPS, self.patrol.samples)
+        self.get_logger().warn(f'hazard detected: HRS start ({self.hrs_method})')
 
     def step_hrs(self):
         """끝낼 조건이 아니면 전략에 따라 다음 칸으로 간다."""

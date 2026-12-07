@@ -56,6 +56,7 @@ class Patrol:
         self.failed = set()             # 가지 못한 지점
         self.hazard = set()             # 위험 농도가 측정된 지점
         self.max_value = 0.0            # 이번 바퀴에서 잰 가장 높은 농도
+        self.samples = []               # 이번 바퀴 측정값: (잰 칸 가운데 (x, y), 농도)
 
     def start(self, x, y):
         """새 바퀴를 시작한다. (x, y): 로봇 현재 위치 (여기서 가까운 지점부터 돈다)"""
@@ -64,6 +65,7 @@ class Patrol:
         self.failed.clear()
         self.hazard.clear()
         self.max_value = 0.0
+        self.samples = []
         self.queue = visit_order(self.points, x, y)
 
     def next_point(self):
@@ -74,11 +76,12 @@ class Patrol:
         """이번 바퀴에서 꺼낸 지점 개수"""
         return len(self.points) - len(self.queue)
 
-    def record(self, point, value):
-        """도착한 지점의 측정 결과를 적는다. value: 평균 농도 (못 쟀으면 None). 위험이면 True"""
+    def record(self, point, value, cell):
+        """도착한 지점의 측정 결과를 적는다. value: 평균 농도, cell: 잰 칸 가운데 (x, y) (못 쟀으면 둘 다 None). 위험이면 True"""
         self.measured.add(point)
         if value is None:
             return False
+        self.samples.append((cell, value))
         self.max_value = max(self.max_value, value)
         if value >= self.threshold:
             self.hazard.add(point)

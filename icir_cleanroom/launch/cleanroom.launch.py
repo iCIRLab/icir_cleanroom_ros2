@@ -7,6 +7,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+from icir_cleanroom.hrs import METHODS
 from icir_cleanroom.robot import (INITIAL_POSE, NAMESPACE, map_file, robot_actions,
                                   footprint_clearance, nav2_params_file)
 
@@ -17,6 +18,7 @@ def setup(context):
     nav = Path(get_package_share_directory('icir_navigation'))
 
     headless = LaunchConfiguration('headless').perform(context).lower()
+    hrs_method = LaunchConfiguration('hrs_method').perform(context)
 
     return robot_actions(headless) + [
         IncludeLaunchDescription(
@@ -35,7 +37,8 @@ def setup(context):
             namespace=NAMESPACE,
             output='screen',
             parameters=[{'use_sim_time': True,
-                         'clearance': footprint_clearance()}],
+                         'clearance': footprint_clearance(),
+                         'hrs_method': hrs_method}],
         ),
         Node(
             package='icir_cleanroom',
@@ -57,5 +60,6 @@ def setup(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('headless', default_value='false'),
+        DeclareLaunchArgument('hrs_method', default_value='M3', choices=list(METHODS)),
         OpaqueFunction(function=setup),
     ])
