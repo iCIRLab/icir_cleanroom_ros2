@@ -29,6 +29,7 @@ setup(
     entry_points={
         'console_scripts': [
             'controller_node = icir_cleanroom.controller_node:main',
+            'gas_environment_node = icir_cleanroom.gas_environment_node:main',
         ],
     },
 )

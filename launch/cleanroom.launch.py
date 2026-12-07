@@ -10,6 +10,9 @@ from launch_ros.actions import Node
 from icir_cleanroom.robot import (INITIAL_POSE, NAMESPACE, map_file, robot_actions,
                                   footprint_clearance, nav2_params_file)
 
+GAS_SOURCE = {'source_x': -5.0, 'source_y': 3.0,
+              'source_strength': 1.0, 'source_sigma': 2.0}
+
 def setup(context):
     nav = Path(get_package_share_directory('icir_navigation'))
 
@@ -33,7 +36,14 @@ def setup(context):
             output='screen',
             parameters=[{'use_sim_time': True,
                          'clearance': footprint_clearance()}],
-        )
+        ),
+        Node(
+            package='icir_cleanroom',
+            executable='gas_environment_node',
+            namespace=NAMESPACE,
+            output='screen',
+            parameters=[{'use_sim_time': True, **GAS_SOURCE}],
+        ),
     ]
 
 def generate_launch_description():
