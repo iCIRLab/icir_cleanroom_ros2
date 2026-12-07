@@ -219,7 +219,7 @@ class ControllerNode(Node):
         if reason is None:
             target, strategy = self.hrs.next_target(self.gas_map, self.gmrf_cells)
             if target is None:
-                reason = 'no cells left'
+                reason = 'spiral exhausted' if strategy == 'spiral' else 'no cells left'
         if reason is not None:
             self.finish_hrs(reason)
             return
