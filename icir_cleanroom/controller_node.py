@@ -1,4 +1,5 @@
 import math
+import numpy as np
 
 import rclpy
 from rclpy.node import Node
@@ -9,6 +10,9 @@ from nav2_msgs.action import NavigateToPose
 from action_msgs.msg import GoalStatus
 from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.parameter import Parameter
+
+from icir_cleanroom.grid import reachable_mask
 
 MAP_FRAME = 'map'                       # 지도 기준점
 BASE_FRAME = 'ns1_rviz_base_footprint'  # 로봇 바닥 중심
@@ -30,8 +34,11 @@ class ControllerNode(Node):
         self.map_msg = None # Map
         map_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)  # 늦게 구독해도 마지막 지도를 받음
         self.create_subscription(OccupancyGrid, 'map', self.on_map, map_qos)    # (/ns1/map)
+        self.clearance = self.declare_parameter('clearance', Parameter.Type.DOUBLE).value # launch에서 받음
+        self.reachable = None   # 갈 수 있는 칸 표
+        self.reachable_pub = self.create_publisher(OccupancyGrid, 'reachable_map', map_qos) # /ns1/reachable_map
 
-        self.create_timer(1.0, self.print_pose)  # 1초마다 pose 출력
+        self.create_timer(1.0, self.on_timer)  # 1초마다 pose 출력
         self.get_logger().info('controller started')
 
     def on_map(self, msg):
@@ -43,6 +50,25 @@ class ControllerNode(Node):
             f'resolution={info.resolution:.2f} m, '
             f'origin=({info.origin.position.x:.2f}, {info.origin.position.y:.2f})'
         )
+
+    def make_reachable(self, x, y):
+        """지금 로봇 위치를 시작점으로 갈 수 있는 칸을 계산한다."""
+        self.reachable = reachable_mask(self.map_msg, self.clearance, x, y)
+        count = int(self.reachable.sum())                   # True칸 개수
+        area = count * self.map_msg.info.resolution ** 2    # 칸 개수 x 칸 넓이 = 넓이[m^2]
+        self.get_logger().info(
+            f'reachable cells: {count} ({area:.1f} m2), clearance={self.clearance:.2f} m')
+        self.publish_reachable()
+
+    def publish_reachable(self):
+        """갈 수 있는 칸을 지도 메시지로 publish(Rviz)"""
+        msg = OccupancyGrid()
+        msg.header.frame_id = MAP_FRAME
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.info = self.map_msg.info                        # 칸 개수, 크기, 위치는 원래 지도와 동일하도록
+        values = np.where(self.reachable, 0, 100)           # 갈수 있는 칸 = 0, 나머지 = 100
+        msg.data = values.astype(np.int8).ravel().tolist()  # 2차원 배열 -> 한줄 메시지로 변경
+        self.reachable_pub.publish(msg)
 
     def send_goal(self, x, y, yaw):
         """Navigation2에 목표 위치를 전송한다. """
@@ -89,13 +115,22 @@ class ControllerNode(Node):
         
         return p.x, p.y, yaw
 
-    def print_pose(self):
+    def on_timer(self):
+        """1초마다 실행: 로봇 위치, 도달가능한 맵 Rviz에 전송"""
+
+        # robot pose
         pose = self.robot_pose()
         if pose is None:
             self.get_logger().info('no tf (waiting for tf?)')
             return
         x, y, yaw = pose
         self.get_logger().info(f"robot pose: x={x:.2f}, y={y:.2f}, yaw={yaw:.2f} rad")
+
+        # reachable
+        if self.map_msg is not None and self.reachable is None:   # 지도도 있고 위치도 알면 한 번만 계산
+            self.make_reachable(x, y)
+
+        # test goal
         if not self.goal_sent and self.nav_client.server_is_ready():
             self.send_goal(*TEST_GOAL)  # 테스트용 목표 전송
 

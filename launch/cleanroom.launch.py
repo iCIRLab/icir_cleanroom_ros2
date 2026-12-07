@@ -7,7 +7,8 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from icir_cleanroom.robot import INITIAL_POSE, NAMESPACE, map_file, robot_actions
+from icir_cleanroom.robot import (INITIAL_POSE, NAMESPACE, map_file, robot_actions,
+                                  footprint_clearance, nav2_params_file)
 
 def setup(context):
     nav = Path(get_package_share_directory('icir_navigation'))
@@ -20,6 +21,7 @@ def setup(context):
             launch_arguments=dict(
                 namespace=NAMESPACE,
                 map=map_file(),
+                params_file=nav2_params_file(),
                 slam='false',
                 rviz='true',
                 initial_pose=INITIAL_POSE,
@@ -29,7 +31,8 @@ def setup(context):
             executable='controller_node',
             namespace=NAMESPACE,
             output='screen',
-            parameters=[{'use_sim_time': True}],
+            parameters=[{'use_sim_time': True,
+                         'clearance': footprint_clearance()}],
         )
     ]
 

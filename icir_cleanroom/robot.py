@@ -1,6 +1,9 @@
+import ast
 import math
 import os
 import xml.etree.ElementTree as ET            # XML 파일을 읽는 파이썬 기본 도구
+
+import yaml
 
 from ament_index_python.packages import get_package_share_directory   # 설치된 패키지 폴더를 찾아 주는 함수
 from launch_ros.actions import Node                                   # 노드 하나를 launch에 등록하는 액션
@@ -14,7 +17,8 @@ URDF = 'husky_panda_gas.urdf'                 # HQP 컨트롤러가 읽는 로�
 RVIZ_URDF = 'husky_panda_gas_rviz_ns1.urdf'   # robot_state_publisher가 읽는 로봇 모델
 EE_OFFSET_Z = 0.299                           # 팔 7번 관절에서 가스 센서 끝까지 거리 [m]
 
-MAP = ('icir_navigation', 'maps/cleanroom/cleanroom_map.yaml')   # Nav2 지도: (패키지 이름, 패키지 안 위치)
+MAP = ('icir_navigation', 'maps/cleanroom/cleanroom_map.yaml')  # Nav2 지도: (패키지 이름, 패키지 안 위치)
+NAV2_PARAMS = ('icir_navigation', 'config/nav2_params.yaml')    # Nav2 설정: (패키지 이름, 패키지 안 위치)
 INITIAL_POSE = '0,0,0'                        # 로봇 시작 위치 (x, y, 방향)
 
 LIDAR_SITE = 'lidar_rf'                       # MuJoCo 로봇 파일 안에서 라이다의 이름
@@ -25,6 +29,17 @@ def map_file():
     package, relative = MAP
     return os.path.join(get_package_share_directory(package), relative)
 
+def nav2_params_file():
+    """Nav2 설정 파일의 전체 경로를 돌려준다."""
+    package, relative = NAV2_PARAMS
+    return os.path.join(get_package_share_directory(package), relative)
+
+def footprint_clearance():
+    """로봇이 어느 방향을 봐도 벽에 안 닿는 거리 [m] = 중심에서 가장 먼 모서리 + 여유"""
+    with open(nav2_params_file()) as f:
+        costmap = yaml.safe_load(f)['global_costmap']['global_costmap']['ros__parameters']
+    corners = ast.literal_eval(costmap['footprint'])
+    return max(math.hypot(x, y) for x,y in corners) + costmap['footprint_padding']
 
 def read_actuators(root):
     """<actuator>에서 (관절 이름, 명령 방식) 목록을 읽는다.
