@@ -30,3 +30,16 @@ def patrol_points(reachable, map_info, gmrf_info, count, seed=0):
         nearest = members[np.argmin(((members - center) ** 2).sum(axis=1))]
         patrol.append((float(nearest[0]), float(nearest[1])))
     return patrol, cells, labels
+
+def visit_order(points, start_x, start_y):
+    """(start_x, start_y)에서 시작해, 매번 가장 가까운 남은 지점으로 가는 순서를 계산한다."""
+    remaining = list(points)
+    order = []
+    x, y = start_x, start_y
+    while remaining:
+        nearest = min(remaining, key=lambda p: (p[0] - x) ** 2 + (p[1] - y) ** 2)
+        remaining.remove(nearest)
+        order.append(nearest)
+        x, y = nearest
+    return order
+

@@ -13,18 +13,20 @@ from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.parameter import Parameter
 from std_msgs.msg import ColorRGBA, Float64
+from std_srvs.srv import Trigger
 from geometry_msgs.msg import Point
 from visualization_msgs.msg import Marker
+from icir_navigation.lifecycle import IS_ACTIVE_SERVICE
 
 from icir_cleanroom.grid import reachable_mask
 from icir_cleanroom.gmrf import GasMap
-from icir_cleanroom.lrs import patrol_points
+from icir_cleanroom.lrs import patrol_points, visit_order
 
 MAP_FRAME = 'map'                       # 지도 기준점
 BASE_FRAME = 'ns1_rviz_base_footprint'  # 로봇 바닥 중심
-TEST_GOAL = (2.0, 0.0, 0.0)  # 테스트용 목표 위치 (x, y, yaw)
-GMRF_RESOLUTION = 0.5                   # GMRF 칸 크기 [m]  
-LRS_CLUSTER_COUNT = 12                  # 순찰 클러스터 개수     
+GMRF_RESOLUTION = 0.5                   # GMRF 칸 크기 [m]
+LRS_CLUSTER_COUNT = 12                  # 순찰 클러스터 개수
+DWELL_SECONDS = 2.0                     # 순찰 지점에서 머무르며 측정하는 시간
 
 class ControllerNode(Node):
     def __init__(self):
@@ -36,7 +38,13 @@ class ControllerNode(Node):
         
         # Navigation2
         self.nav_client = ActionClient(self, NavigateToPose, 'navigate_to_pose')  # action client 생성 (/ns1/navigate_to_pose)
-        self.goal_sent = False
+        self.navigating = False     # nav2 이동 중이면 True
+        self.nav_ready = False      # nav2 노드가 모두 작동 중(active)이면 True
+        self.ready_future = None    # nav2 준비 확인 질문의 답을 기다리는 중이면 값이 있음
+        self.ready_client = self.create_client(Trigger, IS_ACTIVE_SERVICE)  # /ns1/lifecycle_manager_navigation/is_active
+        self.dwell_samples = None   # 머무는 동안 모은 센서 값
+        self.dwell_timer = None     # 머무는 시간 측정
+        
 
         # Map
         self.map_msg = None # Map
@@ -53,6 +61,10 @@ class ControllerNode(Node):
 
         # LRS
         self.patrol_point = None # 순찰 지점 (x, y)
+        self.patrol_queue = None # 아직 안 간 순찰 지점
+        self.current_goal = None        # 지금 가고 있는 순찰 지점 (x, y)
+        self.measured_points = set()    # 측정을 끝낸 순찰 지점
+        self.failed_points = set()      # 가지 못한 순찰 지점
         self.patrol_point_pub = self.create_publisher(Marker, 'patrol_points', map_qos) # /ns1/patrol_points
         self.clusters_pub = self.create_publisher(Marker, 'patrol_clusters', map_qos) # /ns1/patrol_clusters
         self.create_timer(1.0, self.on_timer)  # 1초마다 pose 출력
@@ -83,7 +95,7 @@ class ControllerNode(Node):
         self.patrol_point, cells, labels = patrol_points(
             self.reachable, self.map_msg.info, self.gas_map.info, LRS_CLUSTER_COUNT)
         self.get_logger().info(f'patrol points: {len(self.patrol_point)}, cells: {len(cells)}')
-
+        self.patrol_queue = visit_order(self.patrol_point, x, y)
         # publish
         self.publish_reachable()
         self.publish_patrol()
@@ -107,10 +119,18 @@ class ControllerNode(Node):
         msg.type = Marker.SPHERE_LIST
         msg.pose.orientation.w = 1.0    # 회전 없음
         msg.scale.x = msg.scale.y = msg.scale.z = 0.4   # 마커 점 지름 [m]
-        msg.color.g = msg.color.a = 1.0                 # 초록색, 불투명
         msg.points = [Point(x=x, y=y) for x, y in self.patrol_point]
+        msg.colors = [self.patrol_color(point) for point in self.patrol_point]
         self.patrol_point_pub.publish(msg)
 
+    def patrol_color(self, point):
+        """순찰 지점 상태에 따른 색: 측정 끝 = 초록, 실패 = 빨강, 아직 = 회색"""
+        if point in self.measured_points:
+            return ColorRGBA(r=0.0, g=1.0, b=0.0, a=1.0)
+        if point in self.failed_points:
+            return ColorRGBA(r=1.0, g=0.0, b=0.0, a=1.0)
+        return ColorRGBA(r=0.5, g=0.5, b=0.5, a=1.0)
+    
     def publish_clusters(self, cells, labels):
         """GMRF 칸을 무리마다 다른 색 네모로 publish(Rviz)"""
         msg = Marker()
@@ -130,11 +150,8 @@ class ControllerNode(Node):
 
     def on_gas(self, msg):
         """센서 값이 오면, 로봇 위치의 칸에 넣음"""
-        pose = self.robot_pose()
-        if pose is None or self.gas_map is None:
-            return
-        x, y, _ = pose
-        self.gas_map.observe(x, y, msg.data)
+        if self.dwell_samples is not None:
+            self.dwell_samples.append(msg.data)
 
     def publish_estimate(self):
         """GMRF로 추측할 가스 지도를 Publish(Rviz)"""
@@ -146,6 +163,19 @@ class ControllerNode(Node):
         msg.data = values.astype(np.int8).ravel().tolist()
         self.estimate_pub.publish(msg)
 
+    def check_nav_ready(self):
+        """nav2 노드가 모두 작동 중인지 물어본다. 답은 on_nav_ready로 온다."""
+        if self.ready_future is None and self.ready_client.service_is_ready():
+            self.ready_future = self.ready_client.call_async(Trigger.Request())
+            self.ready_future.add_done_callback(self.on_nav_ready)
+
+    def on_nav_ready(self, future):
+        """nav2 준비 확인의 답을 받는다."""
+        self.ready_future = None
+        if future.result().success:
+            self.nav_ready = True
+            self.get_logger().info('nav2 ready')
+
     def send_goal(self, x, y, yaw):
         """Navigation2에 목표 위치를 전송한다. """
         goal = NavigateToPose.Goal()
@@ -155,7 +185,7 @@ class ControllerNode(Node):
         goal.pose.pose.position.y = y
         goal.pose.pose.orientation.z = math.sin(yaw / 2.0)  # yaw -> 쿼터니언 변환
         goal.pose.pose.orientation.w = math.cos(yaw / 2.0)
-        self.goal_sent = True
+        self.navigating = True
         self.get_logger().info(f'goal sent: x={x:.2f}, y={y:.2f}, yaw={yaw:.2f} rad')
         future = self.nav_client.send_goal_async(goal)  # 목표 전송
         future.add_done_callback(self.on_goal_response) # 응답이 오면 on_goal_response() 호출
@@ -164,20 +194,40 @@ class ControllerNode(Node):
         """Navigation2 목표 전송에 대한 응답 처리 """
         handle = future.result()
         if not handle.accepted:
-            self.get_logger().warn('goal rejected, retry')
-            self.goal_sent = False
+            self.get_logger().warn('goal rejected, skip')
+            self.failed_points.add(self.current_goal)
+            self.publish_patrol()
+            self.navigating = False
             return
         self.get_logger().info('goal accepted')
         handle.get_result_async().add_done_callback(self.on_result)  # 목표 수행 완료 시 on_result() 호출
 
     def on_result(self, future):
-        """도착 결과를 출력한다."""
+        """도착하면 머무르며 측정을 시작하고, 실패하면 다음 목표로 넘어간다."""
         status = future.result().status
         if status == GoalStatus.STATUS_SUCCEEDED:
             self.get_logger().info('goal reached')
+            self.dwell_samples = []
+            self.dwell_timer = self.create_timer(DWELL_SECONDS, self.on_dwell_done)
         else:
             self.get_logger().warn(f'goal failed (status={status})')
-        
+            self.failed_points.add(self.current_goal)
+            self.publish_patrol()
+            self.navigating = False
+
+    def on_dwell_done(self):
+        """머무는 시간이 끝나면, 모은 센서 값의 평균을 GMRF에 넣고 다음 목표로 넘어감"""
+        self.dwell_timer.cancel()
+        pose = self.robot_pose()
+        if pose is not None and self.dwell_samples:
+            mean = sum(self.dwell_samples) / len(self.dwell_samples)
+            self.gas_map.observe(pose[0], pose[1], mean)
+            self.get_logger().info(f'measured: {mean:.3f} ({len(self.dwell_samples)} samples)')
+        self.measured_points.add(self.current_goal)
+        self.publish_patrol()
+        self.dwell_samples = None
+        self.navigating = False
+
     def robot_pose(self):
         """지도 위 로봇 위치 (x, y, 방향[rad])를 돌려준다. """
         try:
@@ -206,9 +256,20 @@ class ControllerNode(Node):
         if self.map_msg is not None and self.reachable is None:   # 지도도 있고 위치도 알면 한 번만 계산
             self.make_reachable(x, y)
 
-        # test goal
-        if not self.goal_sent and self.nav_client.server_is_ready():
-            self.send_goal(*TEST_GOAL)  # 테스트용 목표 전송
+        # nav2 ready
+        if not self.nav_ready:
+            self.check_nav_ready()
+
+        # LRS patrol
+        if self.patrol_queue and not self.navigating and self.nav_ready:
+            goal_x, goal_y = self.patrol_queue.pop(0) # 다음 순찰 지점을 꺼냄
+            self.current_goal = (goal_x, goal_y)           
+            done = len(self.patrol_point) - len(self.patrol_queue)
+            self.get_logger().info(f'patrol {done}/{len(self.patrol_point)}')
+            self.send_goal(goal_x, goal_y, 0.0)
+        elif self.patrol_queue == [] and not self.navigating:
+            self.get_logger().info('LRS patrol complete')
+            self.patrol_queue = None
 
         # gas estimate
         if self.gas_map is not None:
