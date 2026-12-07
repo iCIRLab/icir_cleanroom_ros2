@@ -8,8 +8,11 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.parameter import Parameter
+from geometry_msgs.msg import Point
 from std_msgs.msg import Float64, Header
 from visualization_msgs.msg import Marker
+
+from icir_cleanroom_msgs.msg import GasMeasurement, SearchResult
 
 from icir_cleanroom import markers
 from icir_cleanroom.grid import reachable_mask
@@ -69,6 +72,10 @@ class ControllerNode(Node):
         self.patrol_point_pub = self.create_publisher(Marker, 'patrol_points', map_qos)  # /ns1/patrol_points
         self.clusters_pub = self.create_publisher(Marker, 'patrol_clusters', map_qos)    # /ns1/patrol_clusters
         self.source_pub = self.create_publisher(Marker, 'estimated_source', map_qos)     # /ns1/estimated_source
+
+        # 측정 결과
+        self.measurement_pub = self.create_publisher(GasMeasurement, 'gas_measurement', 100)    # /ns1/gas_measurement
+        self.result_pub = self.create_publisher(SearchResult, 'search_result', map_qos)         # /ns1/search_result
 
         self.create_timer(1.0, self.on_timer)   # 1초마다 다음 할 일을 정함
         self.get_logger().info('controller started')
@@ -150,6 +157,7 @@ class ControllerNode(Node):
             value = sum(self.dwell_samples) / len(self.dwell_samples)
             cell = self.gas_map.observe(pose[0], pose[1], value)
             self.get_logger().info(f'measured: {value:.3f} ({len(self.dwell_samples)} samples)')
+            self.publish_measurement(pose[0], pose[1], cell, value, len(self.dwell_samples))
         self.dwell_samples = None
         self.finish_visit(True, value, cell)
 
@@ -227,20 +235,22 @@ class ControllerNode(Node):
         best = 'none' if self.hrs.best is None else f'{self.hrs.best:.3f}'  # 측정이 하나도 없으면 none
         self.get_logger().warn(f'HRS done: {reason} (steps={self.hrs.step}, best={best})')
         if self.hrs.best_cell is None:      # 측정이 하나도 없으면 갈 곳이 없음
-            self.complete(False)
+            self.complete(reason, False)
             return
         x, y = self.hrs.best_cell
         self.phase = 'FINAL'
         self.source_pub.publish(markers.source(self.header(), x, y, GMRF_RESOLUTION))
         self.get_logger().info(f'final approach to source estimate ({x:.2f}, {y:.2f})')
-        self.navigator.go(x, y, self.complete)
+        self.navigator.go(x, y, lambda arrived: self.complete(reason, arrived))
 
-    def complete(self, arrived):
-        """마지막 이동이 끝나면 (도착했든 못 했든) 전체 탐색을 끝낸다."""
+    def complete(self, reason, arrived):
+        """마지막 이동이 끝나면 (도착했든 못 했든) 전체 탐색을 끝낸다.
+        reason: HRS가 끝난 이유"""
         self.phase = 'DONE'
         cell = self.hrs.best_cell
         estimate = 'none' if cell is None else f'({cell[0]:.2f}, {cell[1]:.2f})'
         self.get_logger().warn(f'search complete: source estimate={estimate}, arrived={arrived}')
+        self.publish_result(reason, arrived)
 
     # ---------- RViz ----------
 
@@ -257,6 +267,37 @@ class ControllerNode(Node):
         """GMRF로 추정한 가스 지도를 publish (농도 0~1 -> 0~100)"""
         values = np.round(self.gas_map.estimate() * 100)
         self.estimate_pub.publish(markers.grid(self.header(), self.gas_map.info, values))
+        
+    # ---------- 측정 결과 ----------
+
+    def publish_measurement(self, x, y, cell, value, samples):
+        """측정 한 번을 publish. (x, y): 로봇 위치, cell: 값을 넣은 GMRF 칸 가운데, samples: 평균에 쓴 값 개수"""
+        msg = GasMeasurement()
+        msg.header = self.header()
+        msg.phase = self.phase
+        msg.lap = self.patrol.lap
+        msg.hrs_step = self.hrs.step if self.phase == 'HRS' else 0
+        msg.position = Point(x=x, y=y)
+        msg.cell = Point(x=cell[0], y=cell[1])
+        msg.value = value
+        msg.samples = samples
+        self.measurement_pub.publish(msg)
+
+    def publish_result(self, reason, arrived):
+        """탐색 결과를 한 번 publish. reason: HRS가 끝난 이유, arrived: 추정 위치에 도착했는지"""
+        cell = self.hrs.best_cell
+        msg = SearchResult()
+        msg.header = self.header()
+        msg.method = self.hrs.method
+        msg.found = cell is not None
+        if cell is not None:
+            msg.estimate = Point(x=cell[0], y=cell[1])
+        msg.best_value = math.nan if self.hrs.best is None else self.hrs.best
+        msg.laps = self.patrol.lap
+        msg.hrs_steps = self.hrs.step
+        msg.stop_reason = reason
+        msg.arrived = arrived
+        self.result_pub.publish(msg)
 
     # ---------- Loop (1 Hz) ----------
 
