@@ -1,3 +1,4 @@
+import colorsys
 import math
 import numpy as np
 
@@ -11,15 +12,19 @@ from action_msgs.msg import GoalStatus
 from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.parameter import Parameter
-from std_msgs.msg import Float64
+from std_msgs.msg import ColorRGBA, Float64
+from geometry_msgs.msg import Point
+from visualization_msgs.msg import Marker
 
 from icir_cleanroom.grid import reachable_mask
 from icir_cleanroom.gmrf import GasMap
+from icir_cleanroom.lrs import patrol_points
 
 MAP_FRAME = 'map'                       # 지도 기준점
 BASE_FRAME = 'ns1_rviz_base_footprint'  # 로봇 바닥 중심
 TEST_GOAL = (2.0, 0.0, 0.0)  # 테스트용 목표 위치 (x, y, yaw)
-GMRF_RESOLUTION = 0.5                   # GMRF 칸 크기 [m]       
+GMRF_RESOLUTION = 0.5                   # GMRF 칸 크기 [m]  
+LRS_CLUSTER_COUNT = 12                  # 순찰 클러스터 개수     
 
 class ControllerNode(Node):
     def __init__(self):
@@ -46,6 +51,10 @@ class ControllerNode(Node):
         self.create_subscription(Float64, 'gas_concentration', self.on_gas, 10) # /ns1/gas_concentration
         self.estimate_pub = self.create_publisher(OccupancyGrid, 'gas_estimate', map_qos)   #/ns1/gas_estimate
 
+        # LRS
+        self.patrol_point = None # 순찰 지점 (x, y)
+        self.patrol_point_pub = self.create_publisher(Marker, 'patrol_points', map_qos) # /ns1/patrol_points
+        self.clusters_pub = self.create_publisher(Marker, 'patrol_clusters', map_qos) # /ns1/patrol_clusters
         self.create_timer(1.0, self.on_timer)  # 1초마다 pose 출력
         self.get_logger().info('controller started')
 
@@ -62,12 +71,23 @@ class ControllerNode(Node):
 
     def make_reachable(self, x, y):
         """지금 로봇 위치를 시작점으로 갈 수 있는 칸을 계산한다."""
+
+        # reachable
         self.reachable = reachable_mask(self.map_msg, self.clearance, x, y)
         count = int(self.reachable.sum())                   # True칸 개수
         area = count * self.map_msg.info.resolution ** 2    # 칸 개수 x 칸 넓이 = 넓이[m^2]
         self.get_logger().info(
             f'reachable cells: {count} ({area:.1f} m2), clearance={self.clearance:.2f} m')
+        
+        # patrol
+        self.patrol_point, cells, labels = patrol_points(
+            self.reachable, self.map_msg.info, self.gas_map.info, LRS_CLUSTER_COUNT)
+        self.get_logger().info(f'patrol points: {len(self.patrol_point)}, cells: {len(cells)}')
+
+        # publish
         self.publish_reachable()
+        self.publish_patrol()
+        self.publish_clusters(cells, labels)
 
     def publish_reachable(self):
         """갈 수 있는 칸을 지도 메시지로 publish(Rviz)"""
@@ -78,6 +98,35 @@ class ControllerNode(Node):
         values = np.where(self.reachable, 0, 100)           # 갈수 있는 칸 = 0, 나머지 = 100
         msg.data = values.astype(np.int8).ravel().tolist()  # 2차원 배열 -> 한줄 메시지로 변경
         self.reachable_pub.publish(msg)
+
+    def publish_patrol(self):
+        """순찰 지점을 점으로 publish(Rviz)"""
+        msg = Marker()
+        msg.header.frame_id = MAP_FRAME
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.type = Marker.SPHERE_LIST
+        msg.pose.orientation.w = 1.0    # 회전 없음
+        msg.scale.x = msg.scale.y = msg.scale.z = 0.4   # 마커 점 지름 [m]
+        msg.color.g = msg.color.a = 1.0                 # 초록색, 불투명
+        msg.points = [Point(x=x, y=y) for x, y in self.patrol_point]
+        self.patrol_point_pub.publish(msg)
+
+    def publish_clusters(self, cells, labels):
+        """GMRF 칸을 무리마다 다른 색 네모로 publish(Rviz)"""
+        msg = Marker()
+        msg.header.frame_id = MAP_FRAME
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.type = Marker.CUBE_LIST
+        msg.pose.orientation.w = 1.0
+        msg.scale.x = msg.scale.y = 0.9 * GMRF_RESOLUTION   # 칸보다 조금 작게
+        msg.scale.z = 0.04                                  # 얇은 판
+        palette = []
+        for index in range(LRS_CLUSTER_COUNT):
+            r, g, b = colorsys.hsv_to_rgb(0.618 * index % 1.0, 0.72, 1.0)  # 무리마다 색상을 크게 바꿈
+            palette.append(ColorRGBA(r=r, g=g, b=b, a=0.25))              # 반투명
+        msg.points = [Point(x=x, y=y, z=0.02) for x, y in cells]
+        msg.colors = [palette[label] for label in labels]
+        self.clusters_pub.publish(msg)
 
     def on_gas(self, msg):
         """센서 값이 오면, 로봇 위치의 칸에 넣음"""
