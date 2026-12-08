@@ -90,6 +90,11 @@ Visualization Manager:
       Topic:
         Value: /ns1/patrol_points
         Durability Policy: Transient Local
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Measurement Points
+      Enabled: true
+      Topic:
+        Value: /ns1/meas_markers
     - Class: rviz_default_plugins/Polygon
       Name: Footprint
       Enabled: true

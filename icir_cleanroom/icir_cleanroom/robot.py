@@ -12,6 +12,7 @@ NAMESPACE = 'ns1'                             # 모든 노드를 ns1 아래에 �
 
 DESCRIPTION_PACKAGE = 'icir_panda_husky_description'   # 로봇 모델 파일이 있는 패키지
 SCENE = 'mujoco_simulation_cleanroom.xml'     # MuJoCo가 여는 씬 파일 (클린룸 + 로봇)
+MEAS_POINTS = 'cleanroom_measurement_points.xml'   # 측정 포인트 좌표 파일 (<site name="meas_...">)
 ROBOT_MJCF = 'husky_panda_gas.xml'            # MuJoCo 로봇 파일: 관절과 라이다 값을 여기서 읽음 (원본은 이 파일 하나)
 URDF = 'husky_panda_gas.urdf'                 # HQP 컨트롤러가 읽는 로봇 모델
 RVIZ_URDF = 'husky_panda_gas_rviz_ns1.urdf'   # robot_state_publisher가 읽는 로봇 모델
@@ -22,6 +23,7 @@ NAV2_PARAMS = ('icir_navigation', 'config/nav2_params.yaml')    # Nav2 설정: (
 INITIAL_POSE = '0,0,0'                        # 로봇 시작 위치 (x, y, 방향)
 
 LIDAR_SITE = 'lidar_rf'                       # MuJoCo 로봇 파일 안에서 라이다의 이름
+MEAS_PREFIX = 'meas'                          # 이름이 site로 시작하는 측정 포인트
 
 
 def map_file():
@@ -72,6 +74,24 @@ def read_lidar(root):
     raise RuntimeError(f'{ROBOT_MJCF}에서 라이다 {LIDAR_SITE}를 찾지 못함')
 
 
+def read_meas_points(path):
+    """측정 포인트 파일에서 (이름 목록, 위치 목록)을 읽는다.
+
+    <worldbody> 바로 아래의 <site name="meas_..." pos="x y z">가 측정 포인트다.
+    위치는 지도 좌표 [m] (MuJoCo world 좌표 = 지도 좌표).
+    위치는 [x1, y1, z1, x2, y2, z2, ...] 한 줄로 펼친다 (ROS 2 파라미터는 목록 안에 목록을 못 넣음).
+    예: (['meas_1', 'meas_2'], [1.0, 0.6, 0.4, -2.0, 0.6, 0.4])
+    """
+    names, points = [], []
+    for site in ET.parse(path).getroot().find('worldbody').findall('site'):
+        name = site.attrib.get('name', '')
+        if not name.startswith(MEAS_PREFIX):  # 측정 포인트가 아니면 건너뜀
+            continue
+        names.append(name)
+        points += [float(v) for v in site.attrib['pos'].split()]
+    return names, points
+
+
 def ros2_control_text(scene_path, headless, actuators, lidar_count, lidar_increment):
     """만들어 둔 설명서(config/ros2_control.xml)를 읽어서 빈칸을 채운다."""
     own = get_package_share_directory('icir_cleanroom')   # 내 패키지가 설치된 폴더
@@ -98,8 +118,12 @@ def ros2_control_text(scene_path, headless, actuators, lidar_count, lidar_increm
     return text
 
 
-def robot_actions(headless):
-    """로봇을 띄우는 노드 4개를 목록으로 돌려준다."""
+def robot_actions(headless, measurement_points=False):
+    """로봇을 띄우는 노드 4개를 목록으로 돌려준다.
+
+    measurement_points가 True이면 측정 포인트 좌표를 HQP 컨트롤러에 넘긴다 (MuJoCo 씬은 그대로).
+    모드 106에서 포인트가 팔이 닿는 거리에 들어오면 팔을 뻗어 센서 끝을 포인트에 유지한다 (베이스는 계속 주행).
+    """
     desc = get_package_share_directory(DESCRIPTION_PACKAGE)   # 로봇 모델 패키지가 설치된 폴더
     robots = os.path.join(desc, 'robots')                     # 그 안의 robots 폴더
     scene_path = os.path.join(robots, SCENE)                  # MuJoCo가 열 씬 파일의 전체 경로
@@ -126,6 +150,10 @@ def robot_actions(headless):
         'initial_mode': 106,                  # 시작 모드: Nav2가 주는 대로 주행 + 팔은 준비 자세 유지
         'ee_offset_z': EE_OFFSET_Z,
     }
+    if measurement_points:
+        names, points = read_meas_points(os.path.join(robots, MEAS_POINTS))
+        controller_params['meas_names'] = names      # 포인트 이름 (로그, RViz 표시용)
+        controller_params['meas_points'] = points    # 포인트 위치 [x, y, z, ...]
     lx, ly, lz = lidar_pos
 
     return [

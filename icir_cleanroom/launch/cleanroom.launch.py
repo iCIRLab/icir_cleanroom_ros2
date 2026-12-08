@@ -22,9 +22,10 @@ def setup(context):
     hrs_method = LaunchConfiguration('hrs_method').perform(context)
     source_seed = int(LaunchConfiguration('source_seed').perform(context))
     rviz = LaunchConfiguration('rviz').perform(context).lower() == 'true'
+    measurement_points = LaunchConfiguration('measurement_points').perform(context).lower() == 'true'
     start_x, start_y, _ = (float(v) for v in INITIAL_POSE.split(','))
 
-    return robot_actions(headless) + [
+    return robot_actions(headless, measurement_points) + [
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(nav / 'launch/navigation.launch.py')),
             launch_arguments=dict(
@@ -69,5 +70,6 @@ def generate_launch_description():
         DeclareLaunchArgument('hrs_method', default_value='M3', choices=list(METHODS)),
         DeclareLaunchArgument('source_seed', default_value='-1'),     # 0 이상이면 시드로 가스소스를 뽑음
         DeclareLaunchArgument('rviz', default_value='true'),
+        DeclareLaunchArgument('measurement_points', default_value='false'),   # true: 측정 포인트에 팔 뻗기 (모드 106)
         OpaqueFunction(function=setup),
     ])
