@@ -17,6 +17,7 @@
   <depend>std_srvs</depend>
   <depend>icir_cleanroom_msgs</depend>
 
+  <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>icir_navigation</exec_depend>
   <exec_depend>icir_phri_panda_husky</exec_depend>

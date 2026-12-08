@@ -25,7 +25,7 @@ def setup(context):
     measurement_points = LaunchConfiguration('measurement_points').perform(context).lower() == 'true'
     start_x, start_y, _ = (float(v) for v in INITIAL_POSE.split(','))
 
-    return robot_actions(headless, measurement_points) + [
+    return robot_actions(headless) + [
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(nav / 'launch/navigation.launch.py')),
             launch_arguments=dict(
@@ -56,6 +56,12 @@ def setup(context):
                          'robot_start': [start_x, start_y]}],
         ),
     ] + ([Node(
+            package='icir_cleanroom',
+            executable='meas_points_node',   # 측정 포인트: HQP 컨트롤러에 보내고 RViz에 그림
+            namespace=NAMESPACE,
+            output='screen',
+            parameters=[{'use_sim_time': True}],
+        )] if measurement_points else []) + ([Node(
             package='rviz2',
             executable='rviz2',
             namespace=NAMESPACE,

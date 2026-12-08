@@ -31,6 +31,7 @@ setup(
         'console_scripts': [
             'controller_node = icir_cleanroom.controller_node:main',
             'gas_environment_node = icir_cleanroom.gas_environment_node:main',
+            'meas_points_node = icir_cleanroom.meas_points_node:main',
         ],
     },
 )
